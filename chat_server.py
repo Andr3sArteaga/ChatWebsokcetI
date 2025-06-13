@@ -8,7 +8,7 @@ from typing import Dict, Set, List
 import ssl
 import os
 
-# Configure logging
+
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(levelname)s - %(message)s'
@@ -17,15 +17,15 @@ logger = logging.getLogger(__name__)
 
 class WebSocketServer:
     def __init__(self):
-        # Store connected clients with their user info
+        
         self.connected_clients: Dict[str, dict] = {}
-        # Store user sessions
+        
         self.user_sessions: Dict[str, Set[str]] = {}
-        # Store message history per zone
+       
         self.message_history: Dict[str, List[dict]] = {
-            'default': []  # Default zone for backward compatibility
+            'default': []  
         }
-        # Maximum number of messages to store per zone
+        
         self.max_history_per_zone = 100
         
     async def register_client(self, websocket, client_id: str):
@@ -35,7 +35,7 @@ class WebSocketServer:
             'user_id': None,
             'user_name': None,
             'entity': None,
-            'zone': 'default',  # Default zone
+            'zone': 'default',  
             'connected_at': datetime.now(),
             'authenticated': False
         }
@@ -54,11 +54,11 @@ class WebSocketServer:
         if not user_id or not user_name:
             return False
         
-        # Create zone if it doesn't exist
+
         if zone not in self.message_history:
             self.message_history[zone] = []
         
-        # Update client info
+
         self.connected_clients[client_id].update({
             'user_id': user_id,
             'user_name': user_name,
@@ -67,12 +67,12 @@ class WebSocketServer:
             'authenticated': True
         })
         
-        # Track user sessions
+      
         if user_id not in self.user_sessions:
             self.user_sessions[user_id] = set()
         self.user_sessions[user_id].add(client_id)
         
-        # Send message history to newly authenticated user
+    
         await self.send_message_history(client_id, zone)
         
         logger.info(f"✅ User authenticated: {user_name} ({user_id}) - Client: {client_id} - Zone: {zone}")
@@ -156,7 +156,7 @@ class WebSocketServer:
                     logger.error(f"Error sending to client {client_id}: {e}")
                     disconnected_clients.append(client_id)
         
-        # Clean up disconnected clients
+    
         for client_id in disconnected_clients:
             await self.unregister_client(client_id)
         
@@ -186,7 +186,7 @@ class WebSocketServer:
         await self.register_client(websocket, client_id)
         
         try:
-            # Send welcome message
+          
             welcome_msg = {
                 "type": "connection_established",
                 "client_id": client_id,
@@ -240,7 +240,7 @@ class WebSocketServer:
                 await self.connected_clients[client_id]['websocket'].send(json.dumps(error_msg))
                 return
             
-            # Add user info and zone to message
+           
             message_data = {
                 "user_id": client_info['user_id'],
                 "user_name": client_info['user_name'],
@@ -250,6 +250,61 @@ class WebSocketServer:
             }
             await self.broadcast_message(message_data, client_id)
         
+        elif message_type == "offline_message":
+         
+            client_info = self.connected_clients.get(client_id)
+            if not client_info or not client_info['authenticated']:
+                error_msg = {
+                    "type": "error",
+                    "message": "Not authenticated"
+                }
+                await self.connected_clients[client_id]['websocket'].send(json.dumps(error_msg))
+                return
+
+           
+            message_data = {
+                "user_id": client_info['user_id'],
+                "user_name": client_info['user_name'],
+                "entity": client_info['entity'],
+                "zone": client_info['zone'],
+                "message": data.get("message", ""),
+                "pending": True,  
+                "timestamp": datetime.now().isoformat()
+            }
+  
+            zone = client_info['zone']
+            if zone not in self.message_history:
+                self.message_history[zone] = []
+            self.message_history[zone].append(message_data)
+            if len(self.message_history[zone]) > self.max_history_per_zone:
+                self.message_history[zone] = self.message_history[zone][-self.max_history_per_zone:]
+            logger.info(f"🕓 Stored offline message from {client_info['user_name']} in zone {zone} (pending)")
+
+          
+            await self.connected_clients[client_id]['websocket'].send(json.dumps({
+                "type": "offline_message_received",
+                "message": "Offline message stored and will be sent when online."
+            }))
+
+        elif message_type == "confirm_offline_messages":
+            # Client confirms it is back online, mark messages as official
+            client_info = self.connected_clients.get(client_id)
+            if not client_info or not client_info['authenticated']:
+                return
+            zone = client_info['zone']
+            user_id = client_info['user_id']
+            updated = False
+            for msg in self.message_history.get(zone, []):
+                if msg.get("user_id") == user_id and msg.get("pending"):
+                    msg["pending"] = False
+                    updated = True
+            if updated:
+                # Broadcast all now-official messages
+                for msg in self.message_history.get(zone, []):
+                    if msg.get("user_id") == user_id and not msg.get("pending"):
+                        await self.broadcast_message(msg, client_id)
+            logger.info(f"✅ Offline messages for {client_info['user_name']} marked as official in zone {zone}")
+
         elif message_type == "switch_zone":
             if client_id in self.connected_clients and self.connected_clients[client_id]['authenticated']:
                 new_zone = data.get("zone", "default")
